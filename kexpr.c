@@ -131,26 +131,41 @@ KE_GEN_BIN_INT(KEO_RSH, >>=)
 KE_GEN_BIN_INT(KEO_MOD, %=)
 KE_GEN_BIN_INT(KEO_IDIV, /=)
 
+static inline int64_t ke_dbl2i64(double x)
+{
+	if (isnan(x)) return 0;
+	double v = x + .5;
+	if (v >= 9223372036854775808.0) return INT64_MAX;
+	if (v < -9223372036854775808.0) return INT64_MIN;
+	return (int64_t)v;
+}
+
 #define KE_GEN_BIN_BOTH(_type, _op) \
 	static void ke_op_##_type(ke1_t *p, ke1_t *q) { \
-		p->i _op q->i; p->r _op q->r; \
-		p->vtype = p->vtype == KEV_REAL || q->vtype == KEV_REAL? KEV_REAL : KEV_INT; \
+		p->r = p->r _op q->r; \
+		if (p->vtype == KEV_REAL || q->vtype == KEV_REAL) { \
+			p->i = ke_dbl2i64(p->r); \
+			p->vtype = KEV_REAL; \
+		} else { \
+			p->i = (int64_t)((uint64_t)p->i _op (uint64_t)q->i); \
+			p->vtype = KEV_INT; \
+		} \
 	}
 
-KE_GEN_BIN_BOTH(KEO_ADD, +=)
-KE_GEN_BIN_BOTH(KEO_SUB, -=)
-KE_GEN_BIN_BOTH(KEO_MUL, *=)
+KE_GEN_BIN_BOTH(KEO_ADD, +)
+KE_GEN_BIN_BOTH(KEO_SUB, -)
+KE_GEN_BIN_BOTH(KEO_MUL, *)
 
-static void ke_op_KEO_DIV(ke1_t *p, ke1_t *q)  { p->r /= q->r, p->i = (int64_t)(p->r + .5); p->vtype = KEV_REAL; }
+static void ke_op_KEO_DIV(ke1_t *p, ke1_t *q)  { p->r /= q->r, p->i = ke_dbl2i64(p->r); p->vtype = KEV_REAL; }
 static void ke_op_KEO_LAND(ke1_t *p, ke1_t *q) { p->i = (p->i && q->i); p->r = p->i; p->vtype = KEV_INT; }
 static void ke_op_KEO_LOR(ke1_t *p, ke1_t *q)  { p->i = (p->i || q->i); p->r = p->i; p->vtype = KEV_INT; }
-static void ke_op_KEO_POW(ke1_t *p, ke1_t *q)  { p->r = pow(p->r, q->r), p->i = (int64_t)(p->r + .5); p->vtype = p->vtype == KEV_REAL || q->vtype == KEV_REAL? KEV_REAL : KEV_INT; }
+static void ke_op_KEO_POW(ke1_t *p, ke1_t *q)  { p->r = pow(p->r, q->r), p->i = ke_dbl2i64(p->r); p->vtype = p->vtype == KEV_REAL || q->vtype == KEV_REAL? KEV_REAL : KEV_INT; }
 static void ke_op_KEO_BNOT(ke1_t *p, ke1_t *q) { p->i = ~p->i; p->r = (double)p->i; p->vtype = KEV_INT; }
 static void ke_op_KEO_LNOT(ke1_t *p, ke1_t *q) { p->i = !p->i; p->r = (double)p->i; p->vtype = KEV_INT; }
 static void ke_op_KEO_POS(ke1_t *p, ke1_t *q)  { } // do nothing
 static void ke_op_KEO_NEG(ke1_t *p, ke1_t *q)  { p->i = -p->i, p->r = -p->r; }
 
-static void ke_func1_abs(ke1_t *p, ke1_t *q) { if (p->vtype == KEV_INT) p->i = abs(p->i), p->r = (double)p->i; else p->r = fabs(p->r), p->i = (int64_t)(p->r + .5); }
+static void ke_func1_abs(ke1_t *p, ke1_t *q) { if (p->vtype == KEV_INT) p->i = abs(p->i), p->r = (double)p->i; else p->r = fabs(p->r), p->i = ke_dbl2i64(p->r); }
 
 /**********
  * Parser *
@@ -170,14 +185,14 @@ static ke1_t ke_read_token(char *p, char **r, int *err, int last_is_val) // it d
 	char *q = p;
 	ke1_t e;
 	memset(&e, 0, sizeof(ke1_t));
-	if (isalpha(*p) || *p == '_') { // a variable or a function
-		for (; *p && (*p == '_' || isalnum(*p)); ++p);
+	if (isalpha((unsigned char)*p) || *p == '_') { // a variable or a function
+		for (; *p && (*p == '_' || isalnum((unsigned char)*p)); ++p);
 		if (*p == '(') e.ttype = KET_FUNC, e.n_args = 1;
 		else e.ttype = KET_VAL, e.vtype = KEV_REAL;
 		e.name = mystrndup(q, p - q);
 		e.i = 0, e.r = 0.;
 		*r = p;
-	} else if (isdigit(*p) || *p == '.') { // a number
+	} else if (isdigit((unsigned char)*p) || *p == '.') { // a number
 		long x;
 		double y;
 		char *pp;
@@ -188,7 +203,7 @@ static ke1_t ke_read_token(char *p, char **r, int *err, int last_is_val) // it d
 			*err |= KEE_NUM;
 		} else if (p > pp) { // has "." or "[eE]"; then it is a real number
 			e.vtype = KEV_REAL;
-			e.i = (int64_t)(y + .5), e.r = y;
+			e.i = ke_dbl2i64(y), e.r = y;
 			*r = p;
 		} else {
 			e.vtype = KEV_INT;
@@ -198,7 +213,7 @@ static ke1_t ke_read_token(char *p, char **r, int *err, int last_is_val) // it d
 	} else if (*p == '"' || *p == '\'') { // a string value
 		int c = *p;
 		for (++p; *p && *p != c; ++p)
-			if (*p == '\\') ++p; // escaping
+			if (*p == '\\' && p[1]) ++p; // escaping
 		if (*p == c) {
 			e.ttype = KET_VAL, e.vtype = KEV_STR;
 			e.s = mystrndup(q + 1, p - q - 1);
@@ -258,9 +273,10 @@ static ke1_t *ke_parse_core(const char *_s, int *_n, int *err)
 	ke1_t *out, *op, *t, *u;
 
 	*err = 0; *_n = 0;
+	if (_s == 0) { *err = KEE_UNOP; return 0; }
 	s = strdup(_s); // make a copy
 	for (p = q = s; *p; ++p) // squeeze out spaces
-		if (!isspace(*p)) *q++ = *p;
+		if (!isspace((unsigned char)*p)) *q++ = *p;
 	*q++ = 0;
 
 	out = op = 0;
@@ -337,7 +353,10 @@ static ke1_t *ke_parse_core(const char *_s, int *_n, int *err)
 		for (i = n = 0; i < n_out; ++i) {
 			ke1_t *e = &out[i];
 			if (e->ttype == KET_VAL) ++n;
-			else n -= e->n_args - 1;
+			else {
+				if (n < e->n_args) { *err |= KEE_ARG; break; }
+				n -= e->n_args - 1;
+			}
 		}
 		if (n != 1) *err |= KEE_ARG;
 	}
@@ -381,13 +400,13 @@ int ke_eval(const kexpr_t *ke, int64_t *_i, double *_r, const char **_p, int *re
 				q = &stack[--top], p = &stack[top-1];
 				if (e->user_func) {
 					if (e->user_func == KEF_REAL)
-						p->r = e->f.real_func2(p->r, q->r), p->i = (int64_t)(p->r + .5), p->vtype = KEV_REAL;
+						p->r = e->f.real_func2(p->r, q->r), p->i = ke_dbl2i64(p->r), p->vtype = KEV_REAL;
 				} else e->f.builtin(p, q);
 			} else if (e->n_args == 1 && e->f.builtin) {
 				p = &stack[top-1];
 				if (e->user_func) {
 					if (e->user_func == KEF_REAL)
-						p->r = e->f.real_func1(p->r), p->i = (int64_t)(p->r + .5), p->vtype = KEV_REAL;
+						p->r = e->f.real_func1(p->r), p->i = ke_dbl2i64(p->r), p->vtype = KEV_REAL;
 				} else e->f.builtin(&stack[top-1], 0);
 			} else top -= e->n_args - 1;
 		} else stack[top++] = *e;
@@ -444,7 +463,7 @@ int ke_set_int(kexpr_t *ke, const char *var, int64_t y)
 int ke_set_real(kexpr_t *ke, const char *var, double x)
 {
 	int i, n = 0;
-	int64_t xx = (int64_t)(x + .5);
+	int64_t xx = ke_dbl2i64(x);
 	for (i = 0; i < ke->n; ++i) {
 		ke1_t *e = &ke->e[i];
 		if (e->ttype == KET_VAL && e->name && strcmp(e->name, var) == 0)
